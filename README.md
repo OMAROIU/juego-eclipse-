@@ -1,5 +1,5 @@
 # juego-eclipse-
-codigo y descipcion del juego
+descipcion del juego
 
 ECLIPSE
 
