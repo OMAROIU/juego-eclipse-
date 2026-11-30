@@ -1,0 +1,372 @@
+scrips/enemigo_base.gd
+Este es uno de los archivos más importantes de todo el proyecto. Tiene 2,922 líneas y contiene el comportamiento general de los enemigos.
+
+El sistema DMC está integrado dentro de este archivo.
+Configuración del sistema aéreo
+
+# SISTEMA DMC: COMBOS AÉREOS
+
+const DMC := preload("res://scrips/dmc_perfiles.gd")
+
+# Tiempo que permanece suspendido después del Launcher.
+const DMC_HANG_LAUNCH := 1.3
+
+# Tiempo adicional que permanece suspendido
+# después de recibir cada golpe aéreo.
+const DMC_HANG_HIT := 0.7
+
+# Duración máxima de un combo aéreo.
+const DMC_MAX_AIR_T := 7.0
+
+# Gravedad al terminar el combo.
+const DMC_FALL_G := 1.25
+
+# Fuerza del golpe ascendente.
+const DMC_UP_LAUNCH := 300.0
+
+# Cada golpe reduce un poco la elevación.
+const DMC_LIFT_DECAY := 0.06
+
+# Tiempo que mantiene la guardia.
+const DMC_GUARD_HOLD := 0.65
+
+# Duración del esquive.
+const DMC_DODGE_TIME := 0.30
+
+# Duración del retroceso.
+const DMC_RETREAT_TIME := 0.30
+
+# Preparación del contraataque.
+const DMC_COUNTER_WIND := 0.30
+
+# Duración del ataque de contraataque.
+const DMC_COUNTER_TIME := 0.22
+
+# Datos del sistema de combate.
+var dmc: Dictionary = {}
+var dmc_hit: Dictionary = {}
+var dmc_result := ""
+var dmc_st := ""
+var dmc_t := 0.0
+
+# Resistencia de la guardia.
+var dmc_guard := 0.0
+var dmc_blocks := 0
+
+# Contadores de esquive y flanqueo.
+var dmc_dodge_t := 0.0
+var dmc_dodge_cd := 1.0
+var dmc_flank_cd := 2.0
+
+# Contadores del combo aéreo.
+var dmc_air_hits := 0
+var dmc_air_t := 0.0
+
+# Movimiento giratorio en el aire.
+var dmc_spin := 0.0
+var dmc_rot := 0.0
+
+# Indica si el enemigo recibió una picada.
+var dmc_slammed := false
+
+
+Función para iniciar el combo aéreo
+Este código pertenece al original enemigo_base.gd.
+
+# Calcula la fuerza efectiva del lanzamiento.
+func _dmc_launch_factor(force: float) -> float:
+    if dmc.is_empty():
+        return 1.0
+
+    return DMC.launch_factor(dmc, force)
+
+
+# Muestra una reacción cuando el enemigo resiste
+# el lanzamiento por su peso.
+func _dmc_launch_resisted() -> void:
+    if _fx_cd <= 0.0:
+        _fx_cd = 0.45
+
+        FX.popup(
+            "¡RESISTE!",
+            global_position + Vector2(
+                0.0,
+                -body_size.y / 2.0 - 12.0
+            ),
+            Color(0.8, 0.85, 1.0)
+        )
+
+    _shake_t = 0.14
+
+    FX.ring_burst(
+        global_position + Vector2(0.0, body_size.y * 0.5),
+        26.0,
+        Color(0.85, 0.8, 0.7, 0.5),
+        0.2
+    )
+
+    FX.play("land", 0.7, -6.0)
+
+    velocity.x *= 0.5
+
+
+# Reduce progresivamente la fuerza de elevación
+# a medida que el enemigo recibe golpes aéreos.
+func _dmc_lift_decay() -> float:
+    return maxf(
+        0.35,
+        1.0 - DMC_LIFT_DECAY * float(dmc_air_hits)
+    )
+
+
+# Inicia un combo aéreo.
+func _dmc_air_begin(strong: bool) -> void:
+
+    dmc_air_hits = 0
+    dmc_air_t = 0.0
+    _dmc_nojuggle_t = 0.0
+
+    _dmc_launch_frame = Engine.get_physics_frames()
+    dmc_slammed = false
+
+    if dmc.is_empty():
+        return
+
+    _dmc_phase(true)
+
+    var dirx := float(-facing)
+
+    var pl = _dmc_pl()
+
+    if pl != null:
+        dirx = signf(global_position.x - pl.global_position.x)
+
+        if dirx == 0.0:
+            dirx = float(-facing)
+
+    # Impulso giratorio según la fuerza del golpe.
+    dmc_spin += dirx * (4.0 if strong else 2.5)
+
+    if _near_player(520.0):
+
+        var feet := global_position + Vector2(
+            0.0,
+            body_size.y * 0.5
+        )
+
+        FX.ring_burst(
+            feet,
+            30.0 if strong else 20.0,
+            Color(1.0, 0.95, 0.8, 0.6),
+            0.22
+        )
+
+        ESPD.dust_puff(
+            feet,
+            dirx,
+            4,
+            1.0,
+            clampf(body_size.x / 34.0, 0.6, 1.4)
+        )
+
+        for i in 4:
+            FX.spark(
+                global_position + Vector2(
+                    randf_range(-8.0, 8.0),
+                    -body_size.y * 0.2
+                ),
+                Color(1.0, 0.95, 0.75),
+                1.0,
+                -PI * 0.5 + randf_range(-0.35, 0.35)
+            )
+
+        FX.play("hit_heavy", 1.25, -6.0)
+
+Función para terminar el combo aéreo
+
+# Termina el combo aéreo.
+# Los enemigos rápidos pueden escapar.
+# Los demás caen al suelo.
+func _dmc_juggle_end() -> void:
+
+    dmc_air_hits = 0
+
+    var esc: float = float(
+        dmc.get("air_escape", 0.0)
+    )
+
+    var pl = _dmc_pl()
+
+    # Probabilidad de escapar en el aire.
+    if esc > 0.0 and randf() < esc:
+
+        juggle_t = 0.0
+        launched = false
+        hurt_t = 0.0
+
+        var away := float(-facing)
+
+        if pl != null:
+            away = signf(
+                global_position.x - pl.global_position.x
+            )
+
+            if away == 0.0:
+                away = float(-facing)
+
+        # Se aleja del jugador.
+        velocity = Vector2(away * 230.0, -90.0)
+
+        dmc_dodge_t = 0.4
+        dmc_st = "dodge"
+        dmc_t = 0.4
+
+        _dmc_nojuggle_t = 0.5
+
+        _dmc_trail(Color(0.7, 0.9, 1.0, 0.55))
+
+        FX.popup(
+            "¡SE ESCAPA!",
+            global_position + Vector2(
+                0.0,
+                -body_size.y / 2.0 - 14.0
+            ),
+            Color(0.6, 0.9, 1.0)
+        )
+
+        FX.ring_burst(
+            global_position,
+            26.0,
+            Color(0.7, 0.9, 1.0, 0.7),
+            0.2
+        )
+
+        FX.play("dash", 1.3, -6.0)
+
+    else:
+
+        # Finaliza la suspensión y comienza la caída.
+        juggle_t = 0.0
+        _dmc_nojuggle_t = 0.9
+
+        velocity.y = maxf(velocity.y, 180.0)
+
+        if _fx_cd <= 0.0:
+            _fx_cd = 0.5
+
+            FX.popup(
+                "¡CAE!",
+                global_position + Vector2(
+                    0.0,
+                    -body_size.y / 2.0 - 12.0
+                ),
+                Color(1.0, 0.85, 0.5)
+            )
+
+Función para seguir la posición del jugador durante el combo
+
+# Durante el combo aéreo, el enemigo mantiene
+# una distancia adecuada respecto al jugador.
+func _dmc_follow(delta: float) -> void:
+
+    if flying or dmc.is_empty() or juggle_t <= 0.0 or not launched:
+        return
+
+    var pl = _dmc_pl()
+
+    if pl == null:
+        return
+
+    var dx: float = global_position.x - pl.global_position.x
+    var ax := absf(dx)
+
+    var gap := 30.0 + body_size.x * 0.5
+
+    # Si está demasiado lejos, se acerca.
+    if ax > gap + 34.0:
+
+        velocity.x = move_toward(
+            velocity.x,
+            -signf(dx) * 130.0,
+            650.0 * delta
+        )
+
+    # Si está demasiado cerca, se separa.
+    elif ax < gap * 0.6 and absf(global_position.y - pl.global_position.y) < 50.0:
+
+        var sx := signf(dx)
+
+        if sx == 0.0:
+            sx = float(-facing)
+
+        velocity.x += sx * 520.0 * delta
+
+Función de aterrizaje e impacto
+
+# Ejecuta los efectos al aterrizar después
+# de un combo aéreo o una picada.
+func _dmc_land(pre_v: Vector2) -> void:
+
+    var was_slam := dmc_slammed
+
+    dmc_slammed = false
+    dmc_air_hits = 0
+    dmc_air_t = 0.0
+    dmc_spin = 0.0
+    dmc_rot = 0.0
+
+    if dmc.is_empty():
+        return
+
+    # Calcula la intensidad del impacto según
+    # la velocidad vertical antes de aterrizar.
+    var impact := clampf(
+        (pre_v.y - 260.0) / 340.0,
+        0.0,
+        1.0
+    )
+
+    if was_slam:
+        impact = maxf(impact, 0.8)
+
+    if impact > 0.08:
+
+        var feet := global_position + Vector2(
+            0.0,
+            body_size.y * 0.5
+        )
+
+        FX.ring_burst(
+            feet,
+            24.0 + 22.0 * impact,
+            Color(1.0, 0.9, 0.7, 0.55),
+            0.22
+        )
+
+        ESPD.dust_puff(
+            feet,
+            float(-facing),
+            3 + int(impact * 4.0),
+            0.8 + impact,
+            clampf(body_size.x / 34.0, 0.6, 1.5)
+        )
+
+        FX.play(
+            "stomp" if impact > 0.5 else "land",
+            0.9,
+            -5.0
+        )
+
+        FX.shake(
+            1.2 + 2.4 * impact,
+            0.14
+        )
+
+        # La picada o el impacto fuerte
+        # producen daño adicional.
+        if impact > 0.4 or was_slam:
+            _extra_damage(
+                1.0 + 1.5 * impact,
+                "¡IMPACTO!",
+                Color(1.0, 0.55, 0.3)
+            )
