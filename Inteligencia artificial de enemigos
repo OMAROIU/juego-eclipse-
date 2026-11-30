@@ -1,0 +1,597 @@
+scrips/n_mantis.gd — Mantis Carmesí
+Este enemigo tiene dos ataques:
+- Dos cortes consecutivos.
+- Un salto con ataque descendente cuando el jugador está lejos.
+
+extends "res://scrips/n_base.gd"
+
+# MANTIS CARMESI
+# Enemigo rápido que persigue, retrocede y ataca.
+# Puede ejecutar dos cortes o un salto ofensivo.
+
+var mode := 0
+var hit1 := false
+var hit2 := false
+var _feint_t := 0.0
+
+# Configuración inicial del enemigo.
+func _setup() -> void:
+    _art("n_mantis.png", 62.0, 0.45, 0.85)
+    extra_size = 1.0
+    max_health = 30.0
+    agile = 0.8
+    loot_tier = 2
+    knockback = 100.0
+    patrol_spd = 45.0
+    death_col = Color(0.85, 0.2, 0.2)
+    snd_alert = "e_mantis_alert"
+    snd_die = "e_mantis_die"
+    attack_cd = randf_range(0.5, 1.1) / aggro
+
+# Inteligencia artificial principal.
+func _ai(delta: float) -> void:
+
+    # Si no encuentra al jugador, se detiene.
+    if player == null:
+        velocity.x = move_toward(
+            velocity.x, 0.0, 600.0 * delta
+        )
+        return
+
+    st_t += delta
+
+    # Calcula la distancia y dirección al jugador.
+    var dx: float = player.global_position.x - global_position.x
+    var dist := absf(dx)
+    var dirp := 1 if dx > 0.0 else -1
+
+    match st:
+
+        # ESTADO: CAMINAR Y PERSEGUIR.
+        "walk":
+            face(dirp)
+
+            _feint_t -= delta
+
+            # La mantis realiza pequeñas fintas.
+            if _feint_t < -1.4:
+                _feint_t = randf_range(0.5, 1.0)
+
+            # Retrocede para engañar al jugador.
+            if _feint_t > 0.0 and dist < 200.0 and _can_step(-float(dirp)):
+                velocity.x = -float(dirp) * 140.0 * speed_scale
+
+            # Persigue si el jugador está lejos.
+            elif dist > 120.0:
+                velocity.x = float(dirp) * 150.0 * speed_scale
+
+            else:
+                velocity.x = move_toward(
+                    velocity.x, 0.0, 800.0 * delta
+                )
+
+            # Comprueba si puede comenzar un ataque.
+            attack_cd -= delta
+
+            if attack_cd <= 0.0 and dist < 280.0 and is_on_floor() and _attack_ok():
+                st = "windup"
+                st_t = 0.0
+                struck = false
+
+                # 0 = combo cercano.
+                # 1 = salto cuando el jugador está lejos.
+                mode = 1 if dist > 170.0 else 0
+
+        # ESTADO: PREPARAR ATAQUE.
+        "windup":
+            face(dirp)
+            velocity.x = 0.0
+
+            # Aviso visual antes del ataque.
+            _flicker(Color(1.0, 0.45, 0.4))
+
+            if st_t >= _wind(0.5 if mode == 0 else 0.55):
+                _clear_tint()
+                st_t = 0.0
+                struck = false
+                hit1 = false
+                hit2 = false
+
+                if mode == 0:
+                    st = "strike"
+                else:
+                    st = "slam"
+
+                    # Impulso del salto ofensivo.
+                    velocity.y = -340.0
+                    velocity.x = float(facing) * 330.0 * speed_scale
+
+                    FX.play("e_mantis_leap", 1.0, -3.0)
+
+        # ESTADO: DOS TAJOS CONSECUTIVOS.
+        "strike":
+
+            # Primer corte.
+            if not hit1 and st_t >= 0.1:
+                hit1 = true
+
+                velocity.x = float(facing) * 210.0 * speed_scale
+
+                FX.play("e_mantis_slash", 1.0, -3.0)
+
+                # Ejecuta el golpe cuerpo a cuerpo.
+                _melee(36.0, 54.0, 40.0, 1)
+
+                FX.spark(
+                    global_position + Vector2(float(facing) * 40.0, -20.0),
+                    Color(1.0, 0.35, 0.3),
+                    1.2,
+                    0.0
+                )
+
+            # Segundo corte.
+            if not hit2 and st_t >= 0.32:
+                hit2 = true
+
+                velocity.x = float(facing) * 180.0 * speed_scale
+
+                FX.play("e_mantis_slash", 1.2, -3.0)
+
+                _melee(40.0, 58.0, 40.0, 1)
+
+                FX.spark(
+                    global_position + Vector2(float(facing) * 42.0, -14.0),
+                    Color(1.0, 0.35, 0.3),
+                    1.2,
+                    0.0
+                )
+
+            velocity.x = move_toward(
+                velocity.x, 0.0, 500.0 * delta
+            )
+
+            if st_t >= 0.55:
+                st = "recover"
+                st_t = 0.0
+
+        # ESTADO: SALTO Y ATAQUE DESCENDENTE.
+        "slam":
+
+            if not struck and st_t >= 0.3 and (is_on_floor() or st_t >= 0.45):
+                struck = true
+
+                FX.play("e_mantis_slash", 0.8, -2.0)
+
+                # Ataque de daño 2 y alcance mayor.
+                _melee(30.0, 56.0, 64.0, 2)
+
+                FX.shake(2.0, 0.12)
+
+                FX.spark(
+                    global_position + Vector2(float(facing) * 40.0, -10.0),
+                    Color(1.0, 0.4, 0.3),
+                    1.5,
+                    0.0
+                )
+
+            if is_on_floor() and st_t > 0.3:
+                velocity.x = move_toward(
+                    velocity.x, 0.0, 900.0 * delta
+                )
+
+                if st_t >= 0.6:
+                    st = "recover"
+                    st_t = 0.0
+
+            elif st_t >= 1.2:
+                st = "recover"
+                st_t = 0.0
+
+        # ESTADO: RECUPERACIÓN.
+        "recover":
+            velocity.x = move_toward(
+                velocity.x, 0.0, 800.0 * delta
+            )
+
+            # Cuando termina de recuperarse, vuelve a perseguir.
+            if st_t >= 0.8:
+                st = "walk"
+                st_t = 0.0
+                attack_cd = randf_range(0.6, 1.2) / aggro
+
+
+scrips/n_rodador.gd — Rodador
+Características reales del script:
+- Se aleja cuando el jugador está demasiado cerca.
+- Se convierte en una bola y rueda.
+- Rebota en las paredes.
+- También realiza un salto aplastante.
+- Puede quedar mareado después de atacar.
+
+
+extends "res://scrips/n_base.gd"
+
+# RODADOR:
+# Escarabajo pequeño y nervioso.
+# Ataque 1: rueda por el suelo.
+# Ataque 2: salto aplastante con ondas de suelo.
+
+var mode := 0
+var hit1 := false
+var roll_dir := 1
+var bounces := 0
+var _dust_t := 0.0
+
+# Configuración del enemigo.
+func _setup() -> void:
+    _art("n_rodador.png", 42.0, 0.6, 0.8)
+    extra_size = 0.9
+    max_health = 14.0
+    agile = 1.0
+    loot_tier = 2
+    knockback = 150.0
+    patrol_spd = 55.0
+    death_col = Color(0.85, 0.62, 0.25)
+    snd_alert = "e_rodador_alert"
+    snd_die = "e_rodador_die"
+    attack_cd = randf_range(0.5, 1.0) / aggro
+
+# Inteligencia artificial.
+func _ai(delta: float) -> void:
+
+    if player == null:
+        velocity.x = move_toward(
+            velocity.x, 0.0, 600.0 * delta
+        )
+        return
+
+    st_t += delta
+
+    var dx: float = player.global_position.x - global_position.x
+    var dist := absf(dx)
+    var dirp := 1 if dx > 0.0 else -1
+
+    match st:
+
+        # CAMINAR.
+        "walk":
+            face(dirp)
+
+            if dist > 130.0:
+                velocity.x = float(dirp) * 125.0 * speed_scale
+
+            elif dist < 70.0 and _can_step(-float(dirp)):
+                # Retrocede cuando el jugador se acerca.
+                velocity.x = -float(dirp) * 70.0 * speed_scale
+
+            else:
+                velocity.x = move_toward(
+                    velocity.x, 0.0, 700.0 * delta
+                )
+
+            attack_cd -= delta
+
+            if attack_cd <= 0.0 and dist < 340.0 and is_on_floor() and _attack_ok():
+                st = "windup"
+                st_t = 0.0
+                struck = false
+
+                # Selecciona uno de sus dos ataques.
+                mode = 1 if (dist < 120.0 and randf() < 0.65) else 0
+
+        # PREPARACIÓN.
+        "windup":
+            face(dirp)
+            velocity.x = 0.0
+
+            _flicker(Color(1.0, 0.9, 0.45))
+
+            if st_t >= _wind(0.55 if mode == 0 else 0.45):
+                _clear_tint()
+                st_t = 0.0
+                struck = false
+
+                if mode == 0:
+                    st = "slash"
+                    spin_on = true
+                    hit1 = false
+                    bounces = 0
+                    roll_dir = facing
+
+                    FX.play("e_rodador_roll", 1.0, -3.0)
+
+                else:
+                    st = "slam"
+                    velocity.y = -320.0
+                    velocity.x = float(facing) * 100.0 * speed_scale
+
+                    FX.play("e_rodador_hop", 1.0, -4.0)
+
+        # ATAQUE: RODAR.
+        "slash":
+            velocity.x = float(roll_dir) * 330.0 * speed_scale
+
+            _dust_t -= delta
+
+            # Genera polvo durante el movimiento.
+            if _dust_t <= 0.0:
+                _dust_t = 0.08
+                puff(Color(0.8, 0.6, 0.3), 2)
+
+            # Comprueba si golpea al jugador.
+            if not hit1 and _melee(8.0, 34.0, 28.0, 1):
+                hit1 = true
+
+            # Rebota cuando toca una pared.
+            if is_on_wall() and st_t > 0.1:
+                roll_dir = -roll_dir
+                face(roll_dir)
+
+                bounces += 1
+                hit1 = false
+                st_t = maxf(st_t, 0.2)
+
+                FX.shake(1.5, 0.1)
+
+                FX.spark(
+                    global_position + Vector2(float(roll_dir) * -14.0, 0.0),
+                    Color(1.0, 0.85, 0.4),
+                    1.0
+                )
+
+            # Termina después del tiempo o dos rebotes.
+            if st_t >= 0.9 or bounces >= 2:
+                spin_on = false
+                velocity.x = 0.0
+                st = "recover"
+                st_t = 0.0
+
+                puff(Color(0.9, 0.8, 0.4), 8)
+
+        # ATAQUE: SALTO APLASTANTE.
+        "slam":
+
+            if st_t < 0.35:
+                velocity.x = float(facing) * 110.0 * speed_scale
+
+            if not struck and st_t >= 0.2 and is_on_floor():
+                struck = true
+                velocity.x = 0.0
+
+                FX.play("e_rodador_hop", 0.7, -2.0)
+                FX.shake(2.0, 0.15)
+
+                _melee(0.0, 50.0, 34.0, 1)
+
+                # Ondas de daño hacia ambos lados.
+                _wave(1, 170.0, 1, Color(0.85, 0.65, 0.3))
+                _wave(-1, 170.0, 1, Color(0.85, 0.65, 0.3))
+
+                puff(Color(0.8, 0.6, 0.3), 10)
+
+            if st_t >= 0.9 or (struck and st_t >= 0.5):
+                st = "recover"
+                st_t = 0.0
+
+        # RECUPERACIÓN.
+        "recover":
+            velocity.x = move_toward(
+                velocity.x, 0.0, 800.0 * delta
+            )
+
+            if st_t >= 1.05:
+                st = "walk"
+                st_t = 0.0
+                attack_cd = randf_range(0.8, 1.5) / aggro
+
+scrips/n_gusano.gd — Gusano de Brasas
+Este enemigo tiene dos ataques:
+- Emboscada: se entierra y aparece debajo del jugador.
+- Escupitajo: lanza dos bolas de magma.
+
+extends "res://scrips/n_base.gd"
+
+# GUSANO DE BRASAS.
+# Se entierra para desplazarse y atacar desde abajo.
+# También lanza proyectiles de magma.
+
+var mode := 0
+var hit1 := false
+var _dust_t := 0.0
+var _hidden := false
+
+# Configuración inicial.
+func _setup() -> void:
+    _art("n_gusano.png", 28.0, 0.55, 0.9)
+    extra_size = 1.0
+    max_health = 22.0
+    agile = 0.3
+    loot_tier = 2
+    knockback = 90.0
+    patrol_spd = 45.0
+    death_col = Color(1.0, 0.45, 0.15)
+    snd_alert = "e_gusano_alert"
+    snd_die = "e_gusano_die"
+    attack_cd = randf_range(0.8, 1.4) / aggro
+
+# Oculta o muestra el cuerpo.
+func _show_body(v: bool) -> void:
+    _hidden = not v
+    sprite.visible = v
+
+    if v:
+        sprite.modulate.a = 1.0
+
+# Restaura el cuerpo si se reinicia el estado.
+func _reset_state() -> void:
+    super._reset_state()
+
+    if _hidden:
+        _show_body(true)
+
+# Inteligencia artificial del gusano.
+func _ai(delta: float) -> void:
+
+    if player == null:
+        velocity.x = move_toward(
+            velocity.x, 0.0, 600.0 * delta
+        )
+        return
+
+    st_t += delta
+
+    var dx: float = player.global_position.x - global_position.x
+    var dist := absf(dx)
+    var dirp := 1 if dx > 0.0 else -1
+
+    match st:
+
+        # CAMINAR.
+        "walk":
+            face(dirp)
+
+            if dist > 150.0:
+                velocity.x = float(dirp) * 80.0 * speed_scale
+            else:
+                velocity.x = move_toward(
+                    velocity.x, 0.0, 700.0 * delta
+                )
+
+            attack_cd -= delta
+
+            if attack_cd <= 0.0 and dist < 380.0 and is_on_floor() and _attack_ok():
+                st = "windup"
+                st_t = 0.0
+                struck = false
+
+                # Decide entre emboscada o escupitajo.
+                mode = 1 if (dist < 130.0 and randf() < 0.5) else 0
+
+        # PREPARACIÓN.
+        "windup":
+            face(dirp)
+            velocity.x = 0.0
+
+            _flicker(Color(1.0, 0.6, 0.25))
+
+            if st_t >= _wind(0.5):
+                _clear_tint()
+                st_t = 0.0
+                struck = false
+                hit1 = false
+
+                if mode == 0:
+                    st = "burrow"
+                    _show_body(false)
+
+                    FX.play("e_gusano_burrow", 1.0, -2.0)
+                    puff(Color(0.55, 0.38, 0.25), 14)
+
+                else:
+                    st = "strike"
+
+        # SE ENTIERRA Y SE DESPLAZA.
+        "burrow":
+            inv_t = maxf(inv_t, 0.2)
+
+            face(dirp)
+
+            velocity.x = float(dirp) * 230.0 * speed_scale if dist > 18.0 else 0.0
+
+            _dust_t -= delta
+
+            if _dust_t <= 0.0:
+                _dust_t = 0.09
+                puff(Color(0.55, 0.38, 0.25), 3)
+
+            if st_t >= 0.85:
+                st = "emerge"
+                st_t = 0.0
+                velocity.x = 0.0
+
+                # Crea una columna de ataque.
+                _pillar(
+                    global_position.x,
+                    34.0,
+                    0.55,
+                    2,
+                    Color(1.0, 0.45, 0.12),
+                    false
+                )
+
+        # APARECE DESDE EL SUELO.
+        "emerge":
+            inv_t = maxf(inv_t, 0.2)
+            velocity.x = 0.0
+
+            if st_t >= 0.5:
+                st = "slam"
+                st_t = 0.0
+                struck = false
+
+                _show_body(true)
+
+                velocity.y = -270.0
+
+                FX.play("e_gusano_erupt", 1.0, -1.0)
+                FX.shake(3.0, 0.2)
+
+                puff(Color(1.0, 0.5, 0.2), 16)
+
+        # GOLPE AL SALIR DE LA TIERRA.
+        "slam":
+            velocity.x = 0.0
+
+            if not struck and st_t >= 0.08:
+                struck = true
+                _melee(0.0, 46.0, 60.0, 2)
+
+            if st_t >= 0.6:
+                st = "recover"
+                st_t = 0.0
+
+        # ESCUPITAJO DE MAGMA.
+        "strike":
+            velocity.x = 0.0
+            face(dirp)
+
+            if not struck and st_t >= 0.16:
+                struck = true
+
+                FX.play("e_gusano_spit", 1.0, -3.0)
+
+                var o := _muzzle(14.0, -16.0)
+
+                # Lanza dos proyectiles dirigidos al jugador.
+                for i in 2:
+                    var tgt: Vector2 = player.global_position + Vector2(
+                        (float(i) - 0.5) * 80.0,
+                        8.0
+                    )
+
+                    _lob(
+                        o,
+                        tgt,
+                        0.8 + 0.15 * float(i),
+                        520.0,
+                        Color(1.0, 0.5, 0.15),
+                        1.5,
+                        1
+                    )
+
+                puff(Color(1.0, 0.5, 0.2), 6)
+
+            if st_t >= 0.55:
+                st = "recover"
+                st_t = 0.0
+
+        # RECUPERACIÓN.
+        "recover":
+            velocity.x = move_toward(
+                velocity.x, 0.0, 800.0 * delta
+            )
+
+            if st_t >= (1.0 if mode == 0 else 0.7):
+                st = "walk"
+                st_t = 0.0
+                attack_cd = randf_range(0.9, 1.6) / aggro
